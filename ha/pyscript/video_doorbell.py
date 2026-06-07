@@ -14,7 +14,7 @@ def video_doorbell():
         stream_enc = urllib.parse.quote(stream_raw)
 
         # 你 Mac 的地址：固定不用改
-        mac_url = "http://192.168.0.129:5005/save_video"
+        mac_url = "http://192.168.0.136:5075/save_video"
 
         async def task():
             func = functools.partial(
@@ -43,7 +43,7 @@ def video_doorbell_small():
         stream_enc = urllib.parse.quote(stream_raw)
 
         # 你 Mac 的地址：固定不用改
-        mac_url = "http://192.168.0.129:5005/save_video"
+        mac_url = "http://192.168.0.136:5075/save_video"
 
         async def task():
             func = functools.partial(

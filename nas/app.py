@@ -1,3 +1,4 @@
+import sys, traceback
 from flask import Flask, request
 import urllib.parse, os, json, requests, m3u8, base64, cv2
 import numpy as np
@@ -15,14 +16,14 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 app = Flask(__name__)
 
 # ===================== 从环境变量读取配置 =====================
-VIDEO_SAVE_DIR = os.getenv("VIDEO_SAVE_DIR")
-LLM_API_URL = os.getenv("LLM_API_URL")
-LLM_MODEL = os.getenv("LLM_MODEL")
-WECHAT_API_URL = os.getenv("WECHAT_API_URL")
-WECHAT_GROUP_NAME = os.getenv("WECHAT_GROUP_NAME")
-FACE_DB_PATH = os.getenv("FACE_DB_PATH")
-INSIGHTFACE_ROOT = os.getenv("INSIGHTFACE_ROOT")
-INSIGHTFACE_MODEL = os.getenv("INSIGHTFACE_MODEL", "buffalo_l")
+VIDEO_SAVE_DIR = os.getenv("VIDEO_SAVE_DIR") or "/app/videos"
+LLM_API_URL = os.getenv("LLM_API_URL") or ""
+LLM_MODEL = os.getenv("LLM_MODEL") or ""
+WECHAT_API_URL = os.getenv("WECHAT_API_URL") or ""
+WECHAT_GROUP_NAME = os.getenv("WECHAT_GROUP_NAME") or ""
+FACE_DB_PATH = os.getenv("FACE_DB_PATH") or "/app/face_db"
+INSIGHTFACE_ROOT = os.getenv("INSIGHTFACE_ROOT") or "/root/.insightface"
+INSIGHTFACE_MODEL = os.getenv("INSIGHTFACE_MODEL") or "buffalo_l"
 
 # ===================== 人脸识别配置（从 JSON 文件加载） =====================
 _face_relation_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_relation.json")
@@ -36,11 +37,18 @@ else:
 
 # ===================== 初始化 InsightFace（本地模型，不下载） =====================
 face_app = None
-if os.path.exists(INSIGHTFACE_ROOT) and os.path.isdir(os.path.join(INSIGHTFACE_ROOT, INSIGHTFACE_MODEL)):
-    face_app = FaceAnalysis(name=INSIGHTFACE_MODEL, root=INSIGHTFACE_ROOT, providers=["CPUExecutionProvider"])
+# InsightFace 会在 root 下自动拼接 models/ 子目录，所以 root 应该指向包含 models/buffalo_l 的父目录
+_insightface_root = INSIGHTFACE_ROOT
+_model_path = os.path.join(_insightface_root, "models", INSIGHTFACE_MODEL)
+if not os.path.isdir(_model_path):
+    # 兼容直接放在 root/buffalo_l 的情况
+    _model_path = os.path.join(_insightface_root, INSIGHTFACE_MODEL)
+
+if os.path.isdir(_model_path):
+    face_app = FaceAnalysis(name=INSIGHTFACE_MODEL, root=_insightface_root, providers=["CPUExecutionProvider"])
     face_app.prepare(ctx_id=-1, det_size=(320, 320))
 else:
-    print(f"⚠️ 未找到 InsightFace 模型 ({INSIGHTFACE_ROOT}/{INSIGHTFACE_MODEL})，跳过人脸识别初始化")
+    print(f"⚠️ 未找到 InsightFace 模型 ({_model_path})，跳过人脸识别初始化", flush=True)
 
 # 加载家人人脸库
 known_embeddings = []
