@@ -1,0 +1,24 @@
+# 敏感配置文件
+.env
+face_relation.json
+
+# 模型文件（体积过大，需自行下载）
+models/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# 临时文件
+*.log
+*.tmp
+
+# IDE
+.vscode/
+.idea/
+
+# macOS
+.DS_Store

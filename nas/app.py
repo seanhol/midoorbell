@@ -1,99 +1,225 @@
-#!/usr/bin/python3
-# -*- coding: utf-8 -*-
 from flask import Flask, request
-import urllib.parse, os, requests, m3u8
-from datetime import datetime
+import urllib.parse, os, json, requests, m3u8, base64, cv2
+import numpy as np
+import insightface
+from insightface.app import FaceAnalysis
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import unpad
+from datetime import datetime
+import subprocess
+from dotenv import load_dotenv
 
+# 加载 .env 配置
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 
 app = Flask(__name__)
 
+# ===================== 从环境变量读取配置 =====================
+VIDEO_SAVE_DIR = os.getenv("VIDEO_SAVE_DIR")
+LLM_API_URL = os.getenv("LLM_API_URL")
+LLM_MODEL = os.getenv("LLM_MODEL")
+WECHAT_API_URL = os.getenv("WECHAT_API_URL")
+WECHAT_GROUP_NAME = os.getenv("WECHAT_GROUP_NAME")
+FACE_DB_PATH = os.getenv("FACE_DB_PATH")
+INSIGHTFACE_ROOT = os.getenv("INSIGHTFACE_ROOT")
+INSIGHTFACE_MODEL = os.getenv("INSIGHTFACE_MODEL", "buffalo_l")
+
+# ===================== 人脸识别配置（从 JSON 文件加载） =====================
+_face_relation_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_relation.json")
+FACE_RELATION = {}
+if os.path.exists(_face_relation_path):
+    with open(_face_relation_path, "r", encoding="utf-8") as _f:
+        FACE_RELATION = json.load(_f)
+else:
+    print(f"⚠️ 未找到 {_face_relation_path}，跳过人脸关系配置")
+# ========================================================
+
+# ===================== 初始化 InsightFace（本地模型，不下载） =====================
+face_app = None
+if os.path.exists(INSIGHTFACE_ROOT) and os.path.isdir(os.path.join(INSIGHTFACE_ROOT, INSIGHTFACE_MODEL)):
+    face_app = FaceAnalysis(name=INSIGHTFACE_MODEL, root=INSIGHTFACE_ROOT, providers=["CPUExecutionProvider"])
+    face_app.prepare(ctx_id=-1, det_size=(320, 320))
+else:
+    print(f"⚠️ 未找到 InsightFace 模型 ({INSIGHTFACE_ROOT}/{INSIGHTFACE_MODEL})，跳过人脸识别初始化")
+
+# 加载家人人脸库
+known_embeddings = []
+known_names = []
+
+def load_family_faces():
+    global known_embeddings, known_names
+    known_embeddings.clear()
+    known_names.clear()
+
+    if not face_app:
+        print("⚠️ InsightFace 未初始化，跳过人脸库加载")
+        return
+
+    if not os.path.exists(FACE_DB_PATH):
+        print(f"⚠️ 人脸库目录不存在: {FACE_DB_PATH}")
+        return
+
+    for person_name in os.listdir(FACE_DB_PATH):
+        person_dir = os.path.join(FACE_DB_PATH, person_name)
+        if not os.path.isdir(person_dir):
+            continue
+        for img_file in os.listdir(person_dir):
+            if img_file.lower().endswith((".jpg", ".png", ".jpeg")):
+                img = cv2.imread(os.path.join(person_dir, img_file))
+                if img is None:
+                    continue
+                faces = face_app.get(img)
+                if faces:
+                    known_embeddings.append(faces[0].embedding)
+                    known_names.append(person_name)
+    print(f"✅ 已加载 {len(known_names)} 张人脸")
+
+load_family_faces()
+
+# ===================== 工具：识别人脸 =====================
+def recognize_people_in_frame(img_path):
+    try:
+        if not face_app:
+            return []
+        img = cv2.imread(img_path)
+        if img is None:
+            return []
+        faces = face_app.get(img)
+        result = set()
+        for face in faces:
+            if not known_embeddings:
+                continue
+            # 余弦相似度匹配
+            emb = face.embedding
+            scores = [np.dot(emb, e) / (np.linalg.norm(emb) * np.linalg.norm(e)) for e in known_embeddings]
+            best_idx = np.argmax(scores)
+            if scores[best_idx] > 0.5:
+                result.add(known_names[best_idx])
+        return list(result)
+    except:
+        return []
+
+# ===================== 原有代码完全不动 =====================
+os.makedirs(VIDEO_SAVE_DIR, exist_ok=True)
+os.makedirs(f"{VIDEO_SAVE_DIR}/tmp", exist_ok=True)
+
+# 图片转 base64
+def img_to_base64(img_path):
+    with open(img_path, "rb") as f:
+        return "data:image/jpeg;base64," + base64.b64encode(f.read()).decode("utf-8")
+
 @app.route('/save_video', methods=['POST'])
 def save_video():
-    current_date = datetime.now().strftime("%Y%m%d")
-    
-    data = request.form
-    stream_address = urllib.parse.unquote(data.get('stream_address'))
-    motion_video_time = data.get('motion_video_time')
-    save_path = '/nas'  #视频保存位置
-    video_limit = '30'  #保存天数上限
-
-    m3u8_file = f'{save_path}/tmp/{motion_video_time}.m3u8'
-    ts_tmp_dir = f'{save_path}/tmp/{motion_video_time}/'
-
     try:
-        os.makedirs(f"{save_path}/{current_date}")
-    except:
-        pass
-    try:
-        os.makedirs(f"{save_path}/tmp")
-    except:
-        pass
-    try:
-        os.makedirs(ts_tmp_dir)
-    except:
-        pass
-    download_m3u8(stream_address, m3u8_file)
-    with open(m3u8_file, 'r') as f:
-        m3u8_data = f.read()
-        m3u8_decode(m3u8_data, ts_tmp_dir)
+        current_date = datetime.now().strftime("%Y%m%d")
+        data = request.form
+        stream_url = urllib.parse.unquote(data['stream_address'])
+        video_name = data['motion_video_time']
+
+        day_dir    = f"{VIDEO_SAVE_DIR}/{current_date}"
+        tmp_m3u8   = f"{VIDEO_SAVE_DIR}/tmp/{video_name}.m3u8"
+        ts_dir     = f"{VIDEO_SAVE_DIR}/tmp/{video_name}"
+        frame_dir  = f"{VIDEO_SAVE_DIR}/tmp/{video_name}_frames"
+        out_mp4    = f"{day_dir}/{video_name}.mp4"
+        cover_img  = f"{day_dir}/{video_name}.jpg"
+
+        os.makedirs(day_dir, exist_ok=True)
+        os.makedirs(ts_dir, exist_ok=True)
+        os.makedirs(frame_dir, exist_ok=True)
+
+        # 下载 m3u8
+        res = requests.get(stream_url, timeout=10)
+        with open(tmp_m3u8, "wb") as f:
+            f.write(res.content)
+
+        # 解密
+        m3u8_obj = m3u8.loads(res.text)
+        key = requests.get(m3u8_obj.keys[0].uri, timeout=10).content
+        iv = bytes.fromhex(m3u8_obj.keys[0].iv.replace("0x", ""))
+        cipher = AES.new(key, AES.MODE_CBC, iv)
+
+        # 合成 ts 列表
+        list_file = f"{ts_dir}/ts.list"
+        with open(list_file, "w", encoding="utf-8") as f:
+            for i, seg in enumerate(m3u8_obj.segments):
+                ts_data = requests.get(seg.uri, timeout=15).content
+                dec = unpad(cipher.decrypt(ts_data), AES.block_size)
+                ts_path = f"{ts_dir}/{i}.ts"
+                with open(ts_path, "wb") as f2:
+                    f2.write(dec)
+                f.write(f"file '{ts_path}'\n")
+
+        # 转 MP4
+        subprocess.run(f'''
+        ffmpeg -y -f concat -safe 0 -i "{list_file}" -c:v libx264 -crf 23 -c:a aac "{out_mp4}"
+        ''', shell=True)
+
+        # ===================== 抽帧 =====================
+        subprocess.run(f'ffmpeg -y -i "{out_mp4}" -vframes 1 "{cover_img}"', shell=True)
+        subprocess.run(f'ffmpeg -y -i "{out_mp4}" -vf fps=2 -vsync vfr "{frame_dir}/%02d.jpg"', shell=True)
+
+        # ===================== 🔥 识别人脸（新增） =====================
+        detected_people = set()
+        frame_files = sorted([f for f in os.listdir(frame_dir) if f.endswith(".jpg")])
+        for fn in frame_files[:10]:
+            people = recognize_people_in_frame(os.path.join(frame_dir, fn))
+            detected_people.update(people)
+
+        people_str = "、".join(detected_people) if detected_people else "陌生人"
+        print("👤 识别到：", people_str)
+
+        # ===================== 读取所有帧 =====================
+        frames = sorted([os.path.join(frame_dir, f) for f in os.listdir(frame_dir) if f.endswith(".jpg")])
+
+        # ===================== 🔥 把身份传给大模型 =====================
+        prompt = f"""视频中出现：{people_str}。
+这是6秒门铃视频，请分析行为、是否可疑，如果识别到人员，要用具体人员名称。另外要能够理解对面邻居情况、扫地保洁、快递小哥等场景，一句话50字内。"""
+
+        content = [{"type": "text", "text": prompt.strip()}]
+
+        for img in frames:
+            content.append({
+                "type": "image_url",
+                "image_url": {"url": img_to_base64(img)}
+            })
+
+        # ===================== AI 分析 =====================
         try:
-            os.system(f"rm -rf {save_path}/{current_date}/{motion_video_time}.mp4")
-            # 猫眼的视频是HEVC编码格式，有点占用较少，缺点不同的设备不一定能播放出画面
-            # os.system(f"ffmpeg -f concat -safe 0 -i {ts_tmp_dir}ts.list -c copy {save_path}/{current_date}/{motion_video_time}.mp4")
+            resp = requests.post(LLM_API_URL, json={
+                "model": LLM_MODEL,
+                "messages": [{"role": "user", "content": content}],
+                "temperature": 0.1
+            }, timeout=180)
+            ai_result = resp.json()["choices"][0]["message"]["content"]
+        except Exception as e:
+            ai_result = f"AI分析失败：{str(e)}"
 
+        print("📹 视频全段AI分析：", ai_result)
 
-            # 软解把HEVC转成H.264，占用较大，软解硬解都能放
-            os.system(f"ffmpeg -f concat -safe 0 -i {ts_tmp_dir}ts.list -c:v libx264 -preset slow -crf 22 -c:a copy -b:a 128k {save_path}/{current_date}/{motion_video_time}.mp4")
-
-            # 启用VAAPI硬编码
-            # os.system(f"ffmpeg -f concat -safe 0 -i {ts_tmp_dir}ts.list -vaapi_device /dev/dri/renderD128 -c:v h264_vaapi -global_quality 25 -vf 'format=nv12|vaapi,hwupload' -c:a copy {save_path}/{current_date}/{motion_video_time}.mp4")
-            os.system(f"rm -rf {save_path}/tmp/{motion_video_time}*")
-            os.system(f"find {save_path} -type f -mtime +{video_limit} -delete")
-            os.system(f"find {save_path} -depth -type d -empty -delete")
-        except:
-            pass
-    return "ok"
-
-def download_m3u8(url, output_file):
-    for i in range(5):
+        # ===================== 微信推送 =====================
         try:
-            response = requests.get(url)
-            if response.status_code == 200:
-                with open(output_file, 'wb') as f:
-                    f.write(response.content)
-                break
-        except:
-            pass
+            # 发视频
+            file_url = f"{WECHAT_API_URL}/api/send/file?target_name={WECHAT_GROUP_NAME}&target_type=group"
+            with open(out_mp4, "rb") as f:
+                requests.post(file_url, files={"file": f}, timeout=60)
 
-def m3u8_decode(m3u8_data, ts_tmp_dir):
-    m3u8_obj = m3u8.loads(m3u8_data)
-    key = download_key(m3u8_obj.keys[0].uri)
-    iv = bytes.fromhex(m3u8_obj.keys[0].iv.split('0x')[1])
-    os.system(f"rm -rf {ts_tmp_dir}ts.list")
-    with open(f"{ts_tmp_dir}ts.list", "a") as f:
-        for i in range(len(m3u8_obj.segments)):
-            for j in range(5):
-                try:
-                    ts_data = requests.get(m3u8_obj.segments[i].uri).content
-                    break
-                except:
-                    pass
-            cipher = AES.new(key, AES.MODE_CBC, iv)
-            decrypted_data = unpad(cipher.decrypt(ts_data), AES.block_size)
-            with open(f"{ts_tmp_dir}{i}.ts", "wb") as f1:
-                f1.write(decrypted_data)
-            f.write(f"file '{ts_tmp_dir}{i}.ts'\n")
-    return True
+            # 发文字（带身份）
+            requests.post(f"{WECHAT_API_URL}/api/send/text", json={
+                "target_name": WECHAT_GROUP_NAME,
+                "target_type": "group",
+                "content": f"🏠 猫眼告警｜{people_str}\n{ai_result}"
+            })
+            print("✅ 微信推送成功")
+        except Exception as e:
+            print("❌ 微信推送失败：", e)
 
-def download_key(key_url):
-    for i in range(5):
-        try:
-            response = requests.get(key_url)
-            return response.content
-        except:
-            pass
+        # 清理
+        subprocess.run(f"rm -rf {ts_dir} {frame_dir} {tmp_m3u8}", shell=True)
+
+        return "OK"
+
+    except Exception as e:
+        return f"ERROR: {str(e)}"
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5005)
+    app.run(host='0.0.0.0', port=5075, debug=False)

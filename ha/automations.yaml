@@ -1,0 +1,26 @@
+- id: '17639098994xx'
+  alias: 门外有人录视频保存nas
+  description: ''
+  triggers:
+  - trigger: state
+    entity_id:
+    - camera.chuangmi_ipc018_8032_video_doorbell
+    attribute: motion_video_time
+  conditions: []
+  actions:
+  - action: pyscript.video_doorbell
+    data: {}
+  mode: single
+- id: '17639102572xx'
+  alias: 门外有人录视频存nas-门铃
+  description: ''
+  triggers:
+  - trigger: state
+    entity_id:
+    - camera.madv_miowlv2_7227_video_doorbell
+    attribute: motion_video_time
+  conditions: []
+  actions:
+  - action: pyscript.video_doorbell_small
+    data: {}
+  mode: single

@@ -1,0 +1,14 @@
+services:
+  midoorbell:
+    image: seanhol1993/midoorbell:v1.1.0
+    container_name: midoorbell
+    restart: unless-stopped
+    ports:
+      - "5075:5075"
+    volumes:
+      - /vol3/1000/docker/midoorbell/videos:/app/videos
+      - /vol3/1000/docker/midoorbell/face_db:/app/face_db
+      - /vol3/1000/docker/midoorbell/face_relation.json:/app/face_relation.json
+      - /vol3/1000/docker/midoorbell/insightface:/root/.insightface
+    env_file:
+      - /vol3/1000/docker/midoorbell/.env
