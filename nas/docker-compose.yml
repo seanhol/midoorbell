@@ -1,6 +1,6 @@
 services:
   midoorbell:
-    image: seanhol1993/midoorbell:v1.1.5
+    image: seanhol1993/midoorbell:v1.2.0
     container_name: midoorbell
     restart: unless-stopped
     command: python3 app.py
