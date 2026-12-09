@@ -24,3 +24,16 @@
   - action: pyscript.video_doorbell_small
     data: {}
   mode: single
+- id: '17639102573xx'
+  alias: 门外有人录视频保存nas-猫眼
+  description: ''
+  triggers:
+  - trigger: state
+    entity_id:
+    - camera.loock_418_559c_video_doorbell
+    attribute: motion_video_time
+  conditions: []
+  actions:
+  - action: pyscript.video_doorbell_loock
+    data: {}
+  mode: single

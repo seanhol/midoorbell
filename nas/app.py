@@ -21,6 +21,16 @@ LLM_API_URL = os.getenv("LLM_API_URL") or ""
 LLM_MODEL = os.getenv("LLM_MODEL") or ""
 WECHAT_API_URL = os.getenv("WECHAT_API_URL") or ""
 WECHAT_GROUP_NAME = os.getenv("WECHAT_GROUP_NAME") or ""
+# 视觉模型提示词（可放 .env 的 LLM_PROMPT 中覆盖，{people} 会被替换为识别到的人员）
+LLM_PROMPT = os.getenv("LLM_PROMPT") or (
+    "这是智能猫眼在门口拍摄的约6秒视频，画面中出现：{people}。"
+    "请用一句话（50字内）客观描述视频内容，开头用【异常】、【亲情】或【日常】标注类别。"
+    "重点关注两类内容：一、异常情况：陌生人在门口徘徊、东张西望、长时间停留、趴门窥探、试图开门等可疑行为，需明确指出并提醒注意；"
+    "二、亲情点滴：家人外出或归来（如带宝宝出门、下班回家、买菜回来等），温馨如实描述。"
+    "快递员、保洁、路人正常经过等场景如实简述即可。"
+    "若画面是对面邻居家门口的活动，只如实记录其行为，绝对不要判定为异常或可疑。"
+    "识别到家人时使用具体姓名。"
+)
 FACE_DB_PATH = os.getenv("FACE_DB_PATH") or "/app/face_db"
 INSIGHTFACE_ROOT = os.getenv("INSIGHTFACE_ROOT") or "/root/.insightface"
 INSIGHTFACE_MODEL = os.getenv("INSIGHTFACE_MODEL") or "buffalo_l"
@@ -179,9 +189,8 @@ def save_video():
         # ===================== 读取所有帧 =====================
         frames = sorted([os.path.join(frame_dir, f) for f in os.listdir(frame_dir) if f.endswith(".jpg")])
 
-        # ===================== 🔥 把身份传给大模型 =====================
-        prompt = f"""视频中出现：{people_str}。
-这是6秒门铃视频，请分析行为、是否可疑，如果识别到人员，要用具体人员名称。另外要能够理解对面邻居情况、扫地保洁、快递小哥等场景，一句话50字内。"""
+        # ===================== 🔥 把身份传给大模型（提示词来自环境变量 LLM_PROMPT） =====================
+        prompt = LLM_PROMPT.replace("{people}", people_str)
 
         content = [{"type": "text", "text": prompt.strip()}]
 
